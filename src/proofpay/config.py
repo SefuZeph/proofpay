@@ -1,0 +1,57 @@
+"""Settings and shared clients. Every other module imports from here, so .env is read in exactly one place.
+
+Clients are created lazily (on first use) and cached, so importing this module never makes a network call.
+"""
+import os
+from functools import lru_cache
+from pathlib import Path
+
+from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]          # .../proofpay (the folder with pyproject.toml)
+PACKAGE_DIR = Path(__file__).resolve().parent               # .../proofpay/src/proofpay
+
+# override=True: values in .env win over anything already exported in the shell (we were bitten by this once).
+load_dotenv(PROJECT_ROOT / ".env", override=True)
+
+# --- OpenRouter: chat, embeddings, rerank and Jev all use one key ------------------------------------
+OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_MODEL = os.environ["OPENROUTER_MODEL"]
+EMBEDDING_MODEL = os.environ["OPENROUTER_EMBEDDING_MODEL"]
+RERANK_MODEL = os.environ["OPENROUTER_RERANK_MODEL"]
+JEV_MODEL = os.environ["JEV_MODEL"]
+JEV_URL = "https://openrouter.ai/api/alpha/decisions"
+
+# --- Local infrastructure --------------------------------------------------------------------------
+DATABASE_URL = os.environ["DATABASE_URL"]
+QDRANT_URL = os.environ["QDRANT_URL"]
+
+# --- Project constants -----------------------------------------------------------------------------
+ORG_ID = "savanna"                          # the single demo organization (trusted: never taken from input)
+EVIDENCE_DIR = PROJECT_ROOT / "evidence"    # uploaded files, one folder per submission
+SQL_DIR = PACKAGE_DIR / "sql"
+DATA_DIR = PACKAGE_DIR / "data"
+
+
+@lru_cache(maxsize=None)
+def get_llm(temperature: float = 0.0) -> ChatOpenAI:
+    """The chat model, through OpenRouter. Cached per temperature, so every node shares one client."""
+    return ChatOpenAI(
+        model=OPENROUTER_MODEL,
+        base_url=OPENROUTER_BASE_URL,
+        api_key=OPENROUTER_API_KEY,
+        temperature=temperature,
+        timeout=60,
+        max_retries=1,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_langfuse():
+    """Langfuse client and LangChain callback handler. They read the LANGFUSE_* variables that load_dotenv set."""
+    from langfuse import get_client
+    from langfuse.langchain import CallbackHandler
+
+    return get_client(), CallbackHandler()

@@ -10,7 +10,7 @@ dependencies = [
     "langchain-mcp-adapters>=0.3.2",
     "langchain-openai>=1.8.5",
     "langchain-openrouter>=0.3.0",
-    "langchain-qdrant>=1.2.0",
+    "langchain-qdrant>=1.1,<1.2",
     "langchain-text-splitters>=1.2.0",
     "langfuse>=5.2.0",
     "langgraph>=1.2.24",
@@ -21,7 +21,7 @@ dependencies = [
     "psycopg[binary,pool]>=3.3.9",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
-    "qdrant-client>=1.15.1",
+    "qdrant-client>=1.19",
     "requests>=2.34.2",
 ]
 
@@ -30,3 +30,10 @@ dev = [
     "ipykernel>=7.4.0",
     "mermaid-magic>=0.1.4",
 ]
+
+[project.scripts]
+proofpay = "proofpay:main"
+
+[build-system]
+requires = ["uv_build"]
+build-backend = "uv_build"
