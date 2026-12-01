@@ -59,7 +59,8 @@ def check_criteria(submission: dict, criteria: list[dict]) -> list[dict]:
     }
     results = []
     for c in criteria:
-        passed, evidence = checks.get(c["id"], (False, "no check exists for this criterion"))
+        # A criterion code cannot check is neither passed nor failed: passed=None sends it to a person.
+        passed, evidence = checks.get(c["id"], (None, "no automatic check: a reviewer must confirm this"))
         results.append({"id": c["id"], "text": c["text"], "passed": passed, "evidence": evidence,
                         "citation": c.get("citation")})
     return results
@@ -70,7 +71,7 @@ def confidence_from(results: list[dict]) -> float:
     passed AND carry a citation. Missing citations lower it, which sends the case to a human."""
     if not results:
         return 0.0
-    return round(sum(1 for r in results if r["passed"] and r.get("citation")) / len(results), 2)
+    return round(sum(1 for r in results if r["passed"] is True and r.get("citation")) / len(results), 2)
 
 
 # --------------------------------------------------------------------------------------------------

@@ -33,6 +33,8 @@ class Facts:
     payout_phone_changed_recently: bool = False
     requirements_changed: bool = False
     unusual_frequency: bool = False
+    answers_implausible: bool = False    # Jev: the answers don't fit a real visit to this shop
+    screening_unavailable: bool = False  # Jev could not be reached: fail safe to a person
 
 
 @dataclass
@@ -87,6 +89,10 @@ def decide(facts: Facts, policy: Policy) -> Decision:
         escalate("REVIEWER", "REQUIREMENTS_CHANGED")
     if facts.unusual_frequency:
         escalate("SENIOR", "UNUSUAL_FREQUENCY")
+    if facts.answers_implausible:
+        escalate("REVIEWER", "IMPLAUSIBLE_ANSWERS")
+    if facts.screening_unavailable:
+        escalate("REVIEWER", "SCREENING_UNAVAILABLE")
 
     return Decision("PAY" if level == "AUTO" else "REVIEW", level, reasons)
 
@@ -112,6 +118,9 @@ if __name__ == "__main__":
         ("Confidence 0.8 (below 0.9)", Facts(amount=500, **{**clean, "confidence": 0.8}), "REVIEW", "REVIEWER"),
         ("Payout phone changed", Facts(amount=500, **clean, payout_phone_changed_recently=True), "REVIEW", "REVIEWER"),
         ("Budget too small", Facts(amount=500, **{**clean, "budget_available": 200}), "REVIEW", "SENIOR"),
+        ("Manipulative questionnaire text", Facts(amount=500, **clean, suspicious_text=True), "HOLD", "SENIOR"),
+        ("Implausible answers", Facts(amount=500, **clean, answers_implausible=True), "REVIEW", "REVIEWER"),
+        ("Screening service down", Facts(amount=500, **clean, screening_unavailable=True), "REVIEW", "REVIEWER"),
     ]
     failures = 0
     for name, facts, route, level in cases:

@@ -43,6 +43,19 @@ PROVIDER_LOSE_RESPONSE_FOR = {p.strip() for p in os.getenv("PROVIDER_LOSE_RESPON
 
 LANGFUSE_TRACING = os.getenv("LANGFUSE_TRACING", "true").lower() != "false"
 
+# --- RAG (Qdrant hybrid search, as in the course's production RAG) -------------------------------
+RAG_COLLECTION = "proofpay_policies_v1"      # versioned physical collection
+RAG_ALIAS = "proofpay_policies_live"         # every query goes through the alias
+RAG_MIN_SCORE = float(os.getenv("RAG_MIN_SCORE", "0.30"))   # rerank score below this: abstain (calibrate it)
+
+
+def traced(**kwargs):
+    """Langfuse's @observe when tracing is on, a no-op otherwise. Use: @traced(as_type="retriever", name=...)"""
+    if LANGFUSE_TRACING:
+        from langfuse import observe
+        return observe(**kwargs)
+    return lambda fn: fn
+
 
 @lru_cache(maxsize=None)
 def get_llm(temperature: float = 0.0) -> ChatOpenAI:

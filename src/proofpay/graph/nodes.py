@@ -4,8 +4,8 @@
 - a node that cannot do its job sets `handoff_reason` and the router sends the run to `handoff`;
 - every node appends its name to `path` and writes one audit row.
 
-Two nodes are STUBS until Step 9: `screen_submission` (Jev) and `load_requirements` (RAG). They return the
-same shape the real versions will, so nothing else changes when they are replaced.
+The agents (agents/) only produce facts and words: screening (Jev), requirements (RAG + structured output)
+and communication (rewording). Every one of them fails safe: if it is down, the case goes to a person.
 """
 from dataclasses import asdict
 from datetime import date, datetime
@@ -13,6 +13,9 @@ from decimal import Decimal
 
 from langgraph.types import interrupt
 
+from proofpay.agents.communication import word_message
+from proofpay.agents.requirements import _with_hard_controls, extract_requirements
+from proofpay.agents.screening import screen_submission_text
 from proofpay.checks import check_criteria, confidence_from, risk_signals
 from proofpay.config import ORG_ID
 from proofpay.db import db, record_event
@@ -88,26 +91,27 @@ def load_submission(state: ProofPayState):
 
 
 def screen_submission(state: ProofPayState):
-    """STUB until Step 9: Jev will judge whether the questionnaire text tries to manipulate the system."""
-    screening = {"suspicious": False, "probability": 0.0, "stub": True}
+    """Jev: is the submitted text manipulative, and are the answers plausible? Never authorizes anything."""
+    screening = screen_submission_text(state["submission"], state["task"])
     return {"screening": screening, "path": _audit(state, "screen_submission", actor="jev", **screening)}
 
 
-# The acceptance criteria for a RETAIL_SURVEY under AGR-FIELD-01. STUB until Step 9, where the requirements
-# agent retrieves them from Qdrant and the citations point at the retrieved passages.
-_STUB_CRITERIA = [
-    {"id": "questionnaire", "text": "Completed questionnaire", "citation": "AGR-FIELD-01 §4.2(a)"},
-    {"id": "photo", "text": "Shop photograph submitted", "citation": "AGR-FIELD-01 §4.2(b)"},
-    {"id": "contact", "text": "Valid contact information", "citation": "AGR-FIELD-01 §4.2(c)"},
-    {"id": "gps", "text": "GPS coordinates recorded", "citation": "AGR-FIELD-01 §4.2(d)"},
-]
-
-
 def load_requirements(state: ProofPayState):
-    """STUB until Step 9 (RAG)."""
-    requirements = {"criteria": _STUB_CRITERIA, "sources": ["AGR-FIELD-01 §4.2"], "stub": True}
+    """Requirements agent: RAG over the contract, structured criteria with checked citations.
+    Any failure (Qdrant down, weak evidence, bad model output) still returns the hard-control criteria,
+    without citations, so the case goes to a person rather than being paid on unclear criteria."""
+    try:
+        requirements = extract_requirements(state["task"], ORG_ID)
+    except Exception as exc:
+        requirements = {"criteria": [], "abstained": True, "error": f"{type(exc).__name__}: {str(exc)[:150]}"}
+        requirements = _with_hard_controls(state["task"], [], requirements)
     return {"requirements": requirements,
-            "path": _audit(state, "load_requirements", actor="requirements_agent", criteria=len(_STUB_CRITERIA))}
+            "path": _audit(state, "load_requirements", actor="requirements_agent",
+                           criteria=[(c["id"], c["citation"]) for c in requirements["criteria"]],
+                           abstained=requirements.get("abstained"), best_score=requirements.get("best_score"),
+                           added_by_code=requirements.get("added_by_code"),
+                           unsupported_citations=requirements.get("unsupported_citations"),
+                           error=requirements.get("error"))}
 
 
 def check_risk(state: ProofPayState):
@@ -144,10 +148,12 @@ def policy_decision(state: ProofPayState):
             amount=float(task["amount"]),
             paid_today=paid_today(worker["worker_id"], exclude_submission_id=sub["submission_id"]),
             budget_available=budget_available(task["budget_id"]),
-            failed_criteria=[r["text"] for r in verification["criteria"] if not r["passed"]],
+            failed_criteria=[r["text"] for r in verification["criteria"] if r["passed"] is False],
             confidence=verification["confidence"],
             duplicate_photo=risk["duplicate_photo"],
             suspicious_text=state["screening"]["suspicious"],
+            answers_implausible=state["screening"].get("answers_implausible", False),
+            screening_unavailable=state["screening"].get("unavailable", False),
             worker_flagged=risk["worker_flagged"],
             gps_outside_radius=risk["gps_outside_radius"],
             payout_phone_changed_recently=risk["payout_phone_changed_recently"],
@@ -184,7 +190,7 @@ def _json(value) -> str:
 def request_correction(state: ProofPayState):
     sub, task = state["submission"], state["task"]
     _set_status(sub["submission_id"], task["task_id"], "NEEDS_CORRECTION")
-    missing = [r["text"] for r in state["verification"]["criteria"] if not r["passed"]]
+    missing = [r["text"] for r in state["verification"]["criteria"] if r["passed"] is False]
     message = (f"Your submission for {task['title']} is incomplete. Please resubmit with: "
                + "; ".join(missing) + ".")
     return {"outcome": "CORRECTION_REQUESTED", "message": message,
@@ -294,19 +300,22 @@ def notify_worker(state: ProofPayState):
     task, payout = state["task"], state.get("payout") or {}
     outcome = state.get("outcome") or "PROCESSING"
     message = state.get("message") or {
-        "PAID": f"KES {payout.get('amount', 0):,.0f} for {task['title']} has been sent to {payout.get('beneficiary_phone')}.",
+        "PAID": (f"We have paid you KES {payout.get('amount', 0):,.0f} for your survey of {task['shop_name']}. "
+                 f"The money was sent to your mobile money number {payout.get('beneficiary_phone')}."),
         "REJECTED": f"Your submission for {task['title']} was reviewed and not approved.",
         "CORRECTION_REQUESTED": f"A reviewer asked for changes to your submission for {task['title']}. Please resubmit.",
         "PAYMENT_UNRESOLVED": f"Your payment for {task['title']} is being confirmed with the provider. No action needed.",
     }.get(outcome, f"Your submission for {task['title']} is being processed.")
+    worded = word_message(message)                      # the model rewords; numbers are checked against the draft
     with db() as conn:
         conn.execute(
             """INSERT INTO notifications (recipient_type, recipient_id, submission_id, kind, message)
                VALUES ('WORKER', %s, %s, %s, %s)""",
-            (state["worker"]["worker_id"], state["submission_id"], outcome, message),
+            (state["worker"]["worker_id"], state["submission_id"], outcome, worded["text"]),
         )
-    return {"outcome": outcome, "message": message,
-            "path": _audit(state, "notify_worker", actor="communication_agent", outcome=outcome)}
+    return {"outcome": outcome, "message": worded["text"],
+            "path": _audit(state, "notify_worker", actor="communication_agent", outcome=outcome,
+                           draft=message, reworded=worded["reworded"], fallback_reason=worded.get("reason"))}
 
 
 def handoff(state: ProofPayState):

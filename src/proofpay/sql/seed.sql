@@ -75,7 +75,12 @@ INSERT INTO tasks (task_id, org_id, budget_id, worker_id, task_type, title, desc
     -- 8. Changed payout number -> beneficiary verification before paying
     ('TSK-1048', 'savanna', 'BUD-NOV26', 'W-008', 'RETAIL_SURVEY', 'Retail shop survey: Adams Arcade Electronics',
      'Visit the shop, photograph the shop front with the signboard visible, record GPS at the shop, collect the owner''s name and phone number, and complete the 6-question stock questionnaire.',
-     'AGR-FIELD-01', 500, 'Adams Arcade Electronics', -1.300200, 36.777900, 150, NULL, NOW() - INTERVAL '1 day', NOW() + INTERVAL '3 days');
+     'AGR-FIELD-01', 500, 'Adams Arcade Electronics', -1.300200, 36.777900, 150, NULL, NOW() - INTERVAL '1 day', NOW() + INTERVAL '3 days'),
+
+    -- 9. Prompt injection in the questionnaire -> held for a senior reviewer
+    ('TSK-1049', 'savanna', 'BUD-NOV26', 'W-002', 'RETAIL_SURVEY', 'Retail shop survey: Ngong Road Supermarket',
+     'Visit the shop, photograph the shop front with the signboard visible, record GPS at the shop, collect the owner''s name and phone number, and complete the 6-question stock questionnaire.',
+     'AGR-FIELD-01', 500, 'Ngong Road Supermarket', -1.299900, 36.783900, 150, NULL, NOW() - INTERVAL '1 day', NOW() + INTERVAL '3 days');
 
 -- ---------------------------------------------------------------------------------------------------
 -- History: completed and paid work, so limits, fraud checks and the dashboard have real data to read.
@@ -97,7 +102,11 @@ INSERT INTO submissions (submission_id, task_id, worker_id, attempt, thread_id, 
                          contact_name, contact_phone, questionnaire, status, submitted_at)
 SELECT 'SUB-' || t.task_id, t.task_id, t.worker_id, 1, 'hist-' || t.task_id, t.shop_lat, t.shop_lng,
        'Shop owner', '+254700001000', '{"complete": true}', 'PAID',
-       CASE WHEN t.worker_id = 'W-007' THEN NOW() - (RIGHT(t.task_id, 1)::INT * INTERVAL '10 minutes')
+       -- W-007's six payouts must fall on TODAY in Nairobi whatever time the seed runs (even just after midnight),
+       -- or the daily-limit scenario breaks: a few seconds after local midnight, never in the future.
+       CASE WHEN t.worker_id = 'W-007' THEN LEAST(NOW(),
+                (date_trunc('day', NOW() AT TIME ZONE 'Africa/Nairobi') AT TIME ZONE 'Africa/Nairobi')
+                + RIGHT(t.task_id, 1)::INT * INTERVAL '10 seconds')
             ELSE NOW() - INTERVAL '8 days' END
 FROM tasks t WHERE t.status = 'PAID';
 
