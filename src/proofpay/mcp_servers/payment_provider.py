@@ -18,7 +18,7 @@ from psycopg.rows import dict_row
 
 from proofpay.config import DATABASE_URL, PROVIDER_LOSE_RESPONSE_FOR
 
-mcp = FastMCP("mock-payment-provider")
+mcp = FastMCP("mock-payment-provider", log_level="WARNING")     # no per-request INFO lines in the terminal
 
 PHONE_RE = re.compile(r"^\+2547\d{8}$")            # Kenyan mobile format, fictional numbers only
 

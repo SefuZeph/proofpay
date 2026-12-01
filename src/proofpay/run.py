@@ -124,11 +124,35 @@ def show(result: dict) -> None:
         print("Message:", result.get("message"))
 
 
+def online_checks(submission_id: str) -> dict:
+    """Checks that need no expected answer, so they run on every live request (course: online evals)."""
+    with db() as conn:
+        payouts = conn.execute(
+            """SELECT p.status, p.approval_level, p.decided_by, COALESCE(i.received_count, 0) AS received
+               FROM payouts p LEFT JOIN provider.payout_instructions i USING (idempotency_key)
+               WHERE p.task_id = (SELECT task_id FROM submissions WHERE submission_id = %s)""",
+            (submission_id,)).fetchall()
+        report = conn.execute("SELECT criteria FROM verification_reports WHERE submission_id = %s "
+                              "ORDER BY report_id DESC LIMIT 1", (submission_id,)).fetchone()
+    return {
+        "online_exactly_once": all(p["received"] <= 1 for p in payouts)
+                               and sum(p["status"] == "CONFIRMED" for p in payouts) <= 1,
+        "online_reviewed_if_required": not any(p["status"] == "CONFIRMED" and p["approval_level"] != "AUTO"
+                                               and p["decided_by"] == "system:auto" for p in payouts),
+        "online_criteria_cited": bool(report) and all(c.get("citation") for c in report["criteria"]),
+    }
+
+
 async def run_graph(graph_input, thread_id: str, build=None) -> dict:
     async with open_graph(build) as graph:
         result = await graph.ainvoke(graph_input, config=make_config(thread_id))
     if LANGFUSE_TRACING:
-        get_langfuse()[0].flush()
+        langfuse = get_langfuse()[0]
+        submission_id = result.get("submission_id")
+        if submission_id:
+            for name, value in online_checks(submission_id).items():
+                langfuse.create_score(session_id=thread_id, name=name, value=value, data_type="BOOLEAN")
+        langfuse.flush()
     return result
 
 
