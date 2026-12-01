@@ -123,7 +123,8 @@ CREATE TABLE IF NOT EXISTS verification_reports (
 -- ---------------------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS payouts (
     payout_id          BIGSERIAL PRIMARY KEY,
-    submission_id      TEXT NOT NULL UNIQUE REFERENCES submissions(submission_id),
+    submission_id      TEXT NOT NULL REFERENCES submissions(submission_id),
+    purpose            TEXT NOT NULL DEFAULT 'WORK' CHECK (purpose IN ('WORK', 'DISPUTE')),  -- DISPUTE: after an overturn
     task_id            TEXT NOT NULL REFERENCES tasks(task_id),
     worker_id          TEXT NOT NULL REFERENCES workers(worker_id),
     budget_id          TEXT NOT NULL REFERENCES budgets(budget_id),
@@ -143,7 +144,15 @@ CREATE TABLE IF NOT EXISTS payouts (
     created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
--- A task is paid at most once, even across resubmissions: only one payout per task may be live.
+-- Upgrades for databases created before disputes existed (safe to run again).
+-- A rejected payout may be followed by a DISPUTE payout for the same submission, so submission_id is no
+-- longer unique on its own. The rule that matters stays: a task is paid at most once (index below).
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT 'WORK'
+    CHECK (purpose IN ('WORK', 'DISPUTE'));
+ALTER TABLE payouts DROP CONSTRAINT IF EXISTS payouts_submission_id_key;
+CREATE INDEX IF NOT EXISTS payouts_submission_idx ON payouts (submission_id);
+
+-- A task is paid at most once, even across resubmissions and disputes: only one payout per task may be live.
 CREATE UNIQUE INDEX IF NOT EXISTS payouts_one_live_per_task
     ON payouts (task_id) WHERE status NOT IN ('REJECTED', 'FAILED');
 CREATE INDEX IF NOT EXISTS payouts_worker_day_idx ON payouts (worker_id, created_at);
@@ -181,6 +190,10 @@ CREATE TABLE IF NOT EXISTS disputes (
     decided_at     TIMESTAMPTZ,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS thread_id TEXT;              -- the dispute's own workflow thread
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS original_payout_id BIGINT;   -- the rejected payout being contested
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS original_reviewer TEXT;      -- may not decide the dispute
+ALTER TABLE disputes ADD COLUMN IF NOT EXISTS decision_note TEXT;
 -- One open dispute per submission.
 CREATE UNIQUE INDEX IF NOT EXISTS disputes_one_open ON disputes (submission_id) WHERE status = 'OPEN';
 

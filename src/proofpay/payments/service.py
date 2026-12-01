@@ -31,9 +31,13 @@ class _BudgetExceeded(Exception):
 # --------------------------------------------------------------------------------------------------
 # Reads
 # --------------------------------------------------------------------------------------------------
-def payout_key(submission_id: str, amount: float, beneficiary_phone: str, policy_version: str) -> str:
-    """The idempotency key. It binds the payout to exactly this submission, amount, beneficiary and policy."""
+def payout_key(submission_id: str, amount: float, beneficiary_phone: str, policy_version: str,
+               purpose: str = "WORK") -> str:
+    """The idempotency key. It binds the payout to exactly this submission, amount, beneficiary and policy
+    (and, for a payout after an overturned dispute, to that purpose, so it never collides with the rejected one)."""
     raw = f"{submission_id}|{amount:.2f}|{beneficiary_phone}|{policy_version}"
+    if purpose != "WORK":
+        raw += f"|{purpose}"
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -105,7 +109,7 @@ def _reserve(conn, budget_id: str, amount: float) -> bool:
 # --------------------------------------------------------------------------------------------------
 # Create, approve, reject
 # --------------------------------------------------------------------------------------------------
-def create_payout(submission_id: str, approval_level: str, policy: Policy) -> dict:
+def create_payout(submission_id: str, approval_level: str, policy: Policy, purpose: str = "WORK") -> dict:
     """Create the payout for a submission. AUTO payouts start APPROVED and reserve the budget at once;
     the others wait for a reviewer. Safe to call twice (for example after a restart): the second call
     returns the existing payout and reserves nothing."""
@@ -120,19 +124,19 @@ def create_payout(submission_id: str, approval_level: str, policy: Policy) -> di
             return fail("SUBMISSION_NOT_FOUND", "No such submission.")
 
         amount = float(sub["amount"])                       # always the task's amount, never the worker's claim
-        key = payout_key(submission_id, amount, sub["payout_phone"], policy.version)
+        key = payout_key(submission_id, amount, sub["payout_phone"], policy.version, purpose)
         auto = approval_level == "AUTO"
         try:
             with conn.transaction():
                 row = conn.execute(
-                    """INSERT INTO payouts (submission_id, task_id, worker_id, budget_id, beneficiary_phone, amount,
-                                            currency, policy_version, approval_level, status, idempotency_key,
+                    """INSERT INTO payouts (submission_id, purpose, task_id, worker_id, budget_id, beneficiary_phone,
+                                            amount, currency, policy_version, approval_level, status, idempotency_key,
                                             decided_by, decided_at)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN NOW() END)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN NOW() END)
                        ON CONFLICT (idempotency_key) DO NOTHING RETURNING payout_id""",
-                    (submission_id, sub["task_id"], sub["worker_id"], sub["budget_id"], sub["payout_phone"], amount,
-                     sub["currency"], policy.version, approval_level, "APPROVED" if auto else "PENDING_APPROVAL",
-                     key, "system:auto" if auto else None, auto),
+                    (submission_id, purpose, sub["task_id"], sub["worker_id"], sub["budget_id"], sub["payout_phone"],
+                     amount, sub["currency"], policy.version, approval_level,
+                     "APPROVED" if auto else "PENDING_APPROVAL", key, "system:auto" if auto else None, auto),
                 ).fetchone()
                 if row is None:                              # replay: this exact payout already exists
                     existing = conn.execute("SELECT payout_id FROM payouts WHERE idempotency_key = %s", (key,)).fetchone()
@@ -145,7 +149,8 @@ def create_payout(submission_id: str, approval_level: str, policy: Policy) -> di
             return fail("TASK_ALREADY_HAS_PAYOUT", "This task already has a live payout.")
 
     payout = get_payout(row["payout_id"])
-    _audit(payout, "payout_created", status=payout["status"], amount=amount, approval_level=approval_level)
+    _audit(payout, "payout_created", status=payout["status"], amount=amount, approval_level=approval_level,
+           purpose=purpose)
     return ok(code="PAYOUT_CREATED", created=True, payout=payout)
 
 

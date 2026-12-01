@@ -112,14 +112,15 @@ def build_graph(checkpointer):
 
 
 @asynccontextmanager
-async def open_graph():
-    """A graph backed by the Postgres checkpointer. Use: `async with open_graph() as graph: ...`"""
+async def open_graph(build=None):
+    """A graph backed by the Postgres checkpointer. Use: `async with open_graph() as graph: ...`
+    Pass `build=build_dispute_graph` for the dispute workflow."""
     pool = AsyncConnectionPool(DATABASE_URL, open=False, max_size=5,
                                kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row})
     await pool.open()
     try:
         checkpointer = AsyncPostgresSaver(pool)
         await checkpointer.setup()                    # creates the checkpoint tables if they do not exist
-        yield build_graph(checkpointer)
+        yield (build or build_graph)(checkpointer)
     finally:
         await pool.close()

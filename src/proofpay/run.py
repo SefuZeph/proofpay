@@ -8,6 +8,8 @@ in another IS the restart test: nothing survives between them except Postgres.
     uv run python -m proofpay.run approve SUB-TSK-2001-1 --reviewer sen-wambui
     uv run python -m proofpay.run approve SUB-TSK-1046-1 --reviewer rev-amina --action reject --note "GPS 2 km away"
     uv run python -m proofpay.run status SUB-TSK-1045-1      payout, provider record and audit trail
+    uv run python -m proofpay.run dispute SUB-TSK-1046-1 --reason "The shop moved; call the owner to confirm"
+    uv run python -m proofpay.run resolve SUB-TSK-1046-1 --reviewer rev-kevin --action overturn --note "Owner confirmed"
 """
 import argparse
 import asyncio
@@ -24,6 +26,7 @@ from proofpay.checks import store_photo
 from proofpay.config import DATA_DIR, EVIDENCE_DIR, LANGFUSE_TRACING, get_langfuse
 from proofpay.db import db, reset_data
 from proofpay.graph.build import open_graph
+from proofpay.graph.dispute import build_dispute_graph, open_dispute
 
 SAMPLES = EVIDENCE_DIR / "_samples"
 
@@ -121,8 +124,8 @@ def show(result: dict) -> None:
         print("Message:", result.get("message"))
 
 
-async def run_graph(graph_input, thread_id: str) -> dict:
-    async with open_graph() as graph:
+async def run_graph(graph_input, thread_id: str, build=None) -> dict:
+    async with open_graph(build) as graph:
         result = await graph.ainvoke(graph_input, config=make_config(thread_id))
     if LANGFUSE_TRACING:
         get_langfuse()[0].flush()
@@ -151,6 +154,47 @@ async def cmd_approve(args):
     show(await run_graph(Command(resume=decision), thread_id))
 
 
+def show_dispute(result: dict) -> None:
+    print("Path   :", " > ".join(result.get("path", [])))
+    if result.get("__interrupt__"):
+        v = result["__interrupt__"][0].value
+        b = v["brief"]
+        print(f"PAUSED : dispute {v['dispute_id']} needs a reviewer other than {v['original_reviewer']} "
+              f"(level {v['original_level']} or higher)")
+        print(f"Brief  : {b['summary']}")
+        for f in b["findings"]:
+            print(f"         - {f['finding']}  [{f['source'] or 'UNSOURCED'}]")
+        for check in b["what_to_verify"]:
+            print(f"         verify: {check}")
+        warn = " (worker statement flagged as manipulative)" if b["screening"].get("suspicious") else ""
+        print(f"Advice : {b['recommendation']}{' (fallback brief)' if b['fallback'] else ''}{warn}")
+        print(f"         resolve with: uv run python -m proofpay.run resolve {v['submission_id']} "
+              f"--reviewer rev-kevin --action overturn|uphold --note \"...\"")
+    else:
+        print("Outcome:", result.get("outcome"))
+        print("Message:", result.get("message"))
+
+
+async def cmd_dispute(args):
+    opened = open_dispute(args.submission_id, args.reason)
+    if not opened["ok"]:
+        raise SystemExit(f"Cannot open a dispute: {opened['message']}")
+    print(f"Dispute {opened['dispute_id']} opened for {args.submission_id}")
+    show_dispute(await run_graph({"dispute_id": opened["dispute_id"], "submission_id": args.submission_id,
+                                  "thread_id": opened["thread_id"]}, opened["thread_id"], build_dispute_graph))
+
+
+async def cmd_resolve(args):
+    with db() as conn:
+        row = conn.execute("SELECT thread_id FROM disputes WHERE submission_id = %s AND status = 'OPEN'",
+                           (args.submission_id,)).fetchone()
+    if row is None:
+        raise SystemExit(f"{args.submission_id} has no open dispute.")
+    decision = {"reviewer_id": args.reviewer, "action": args.action, "note": args.note}
+    print(f"{args.reviewer} -> {args.action} the dispute for {args.submission_id}")
+    show_dispute(await run_graph(Command(resume=decision), row["thread_id"], build_dispute_graph))
+
+
 def cmd_pending(args):
     with db() as conn:
         rows = conn.execute(
@@ -158,10 +202,17 @@ def cmd_pending(args):
                FROM payouts p JOIN workers w USING (worker_id) JOIN tasks t USING (task_id)
                WHERE p.status = 'PENDING_APPROVAL' ORDER BY p.created_at"""
         ).fetchall()
-    if not rows:
-        print("Nothing is waiting for approval.")
+        disputes = conn.execute(
+            """SELECT d.dispute_id, d.submission_id, d.original_reviewer, w.name FROM disputes d
+               JOIN workers w USING (worker_id) WHERE d.status = 'OPEN' ORDER BY d.created_at"""
+        ).fetchall()
+    if not rows and not disputes:
+        print("Nothing is waiting for a decision.")
     for r in rows:
         print(f"  {r['submission_id']:16} KES {r['amount']:>9,.0f}  {r['approval_level']:8}  {r['name']:16} {r['title']}")
+    for d in disputes:
+        print(f"  {d['submission_id']:16} DISPUTE #{d['dispute_id']} by {d['name']} "
+              f"(not {d['original_reviewer']}) -> uv run python -m proofpay.run resolve {d['submission_id']} ...")
 
 
 def cmd_status(args):
@@ -174,8 +225,10 @@ def cmd_status(args):
                               (args.submission_id,)).fetchone()
         provider = conn.execute("SELECT * FROM provider.payout_instructions WHERE idempotency_key = %s",
                                 (payout["idempotency_key"],)).fetchone() if payout else None
-        events = conn.execute("SELECT step, actor, detail, created_at FROM audit_events WHERE thread_id = %s "
-                              "ORDER BY event_id", (sub["thread_id"],)).fetchall()
+        events = conn.execute("SELECT step, actor, detail, created_at FROM audit_events WHERE submission_id = %s "
+                              "ORDER BY event_id", (args.submission_id,)).fetchall()
+        disputes = conn.execute("SELECT dispute_id, status, decided_by FROM disputes WHERE submission_id = %s",
+                                (args.submission_id,)).fetchall()
     print(f"Submission {sub['submission_id']} ({sub['task_id']}): {sub['status']}")
     if payout:
         print(f"Payout #{payout['payout_id']}: KES {payout['amount']:,.0f} {payout['status']} "
@@ -185,6 +238,8 @@ def cmd_status(args):
               f"received {provider['received_count']} instruction(s) for this payout")
     elif payout:
         print("Provider: no instruction received")
+    for d in disputes:
+        print(f"Dispute #{d['dispute_id']}: {d['status']}" + (f" (decided by {d['decided_by']})" if d["decided_by"] else ""))
     print("Audit trail:")
     for e in events:
         detail = {k: v for k, v in e["detail"].items() if v not in (None, [], False)}
@@ -219,10 +274,18 @@ def main():
     p.add_argument("--note", default="")
     p = sub.add_parser("status")
     p.add_argument("submission_id")
+    p = sub.add_parser("dispute")
+    p.add_argument("submission_id")
+    p.add_argument("--reason", required=True)
+    p = sub.add_parser("resolve")
+    p.add_argument("submission_id")
+    p.add_argument("--reviewer", required=True)
+    p.add_argument("--action", choices=["uphold", "overturn"], required=True)
+    p.add_argument("--note", default="")
     args = parser.parse_args()
 
     commands = {"reset": cmd_reset, "scenarios": cmd_scenarios, "pending": cmd_pending, "status": cmd_status,
-                "submit": cmd_submit, "approve": cmd_approve}
+                "submit": cmd_submit, "approve": cmd_approve, "dispute": cmd_dispute, "resolve": cmd_resolve}
     result = commands[args.command](args)
     if asyncio.iscoroutine(result):
         asyncio.run(result)
