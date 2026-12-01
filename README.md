@@ -52,6 +52,7 @@ Jev or Qdrant is unavailable, the case goes to a person — never straight to pa
 
 ```mermaid
 flowchart LR
+    UI["Web console · Starlette<br/>budget, queue, records"] --> WF
     CLI["CLI · run.py<br/>submit · approve · dispute · resolve · status"] --> WF
 
     subgraph WF["LangGraph workflows · PostgresSaver checkpoints"]
@@ -195,6 +196,19 @@ uv run python -m proofpay.rag.index       # index the policies (downloads the BM
 uv run python -m proofpay.agents.check_ai # retrieval, requirements, Jev, messages, dispute brief
 ```
 
+## Web console
+
+```bash
+uv run python -m proofpay.web          # then open http://127.0.0.1:8000
+```
+
+A thin layer over the same workflows and payment service the CLI uses, with no business logic of its own:
+the budget bar (paid, approved but not yet paid, available) from the real ledger; submissions with their
+status; a detail view with each acceptance criterion and its cited source, risk signals, the provider record
+and the full step-by-step record; a queue where a reviewer approves, rejects or asks for changes, and decides
+disputes from the agent's brief; and a panel to submit any demo scenario as a field agent. Refused decisions
+(wrong level, inactive reviewer, the original reviewer on a dispute) are shown with the reason.
+
 ## Demo scenarios
 
 ```bash
@@ -252,6 +266,7 @@ src/proofpay/
 ├── checks.py            evidence checks and risk signals (sha256, GPS, frequency, beneficiary)
 ├── config.py  db.py     settings, clients, connections, retries, audit helper
 ├── run.py               CLI for the demo, online evals
+├── web/                 app.py (Starlette API), static/index.html (console), __main__.py
 ├── agents/              requirements, screening (Jev), communication, dispute, check_ai
 ├── rag/                 index.py (Qdrant hybrid + alias), retrieve.py (filters, rerank, abstain)
 ├── graph/               state, nodes, build (submission workflow), dispute (dispute workflow)
@@ -268,11 +283,12 @@ src/proofpay/
 - Photos are not analysed by a vision model; the demo uses generated placeholder images.
 - Notifications are written to a `notifications` table instead of sending real SMS or email.
 - One organization, one task type (retail survey), one payment adapter, as the brief's scope discipline suggests.
-- The workflow is driven from the command line; there is no HTTP API or web UI yet.
+- The web console has no login: the reviewer is picked from a list. Real use needs authenticated reviewers.
 - Real-money use would need authentication for reviewers, a real provider with signed callbacks, and a
   security and compliance review.
 
 ## Stack
 
 Python 3.13 · uv · LangGraph · LangChain · langgraph-checkpoint-postgres · PostgreSQL 17 · Qdrant ·
-FastEmbed BM25 · OpenRouter (chat, embeddings, rerank) · Jev typed decisions · MCP (FastMCP) · Langfuse · Docker Compose
+FastEmbed BM25 · OpenRouter (chat, embeddings, rerank) · Jev typed decisions · MCP (FastMCP) · Langfuse ·
+Starlette + uvicorn (installed with the MCP SDK) · Docker Compose
