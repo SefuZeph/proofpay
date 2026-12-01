@@ -34,6 +34,12 @@ EVIDENCE_DIR = PROJECT_ROOT / "evidence"    # uploaded files, one folder per sub
 SQL_DIR = PACKAGE_DIR / "sql"
 DATA_DIR = PACKAGE_DIR / "data"
 
+# --- Mock payment provider -------------------------------------------------------------------------
+PAYMENT_TIMEOUT_S = float(os.getenv("PAYMENT_TIMEOUT_S", "10"))
+# Demo fault: for these beneficiary numbers the provider accepts the payout but the response is "lost"
+# (once per idempotency key). Used for the "payment API timeout -> reconcile, no double payment" scenario.
+PROVIDER_LOSE_RESPONSE_FOR = {p.strip() for p in os.getenv("PROVIDER_LOSE_RESPONSE_FOR", "").split(",") if p.strip()}
+
 
 @lru_cache(maxsize=None)
 def get_llm(temperature: float = 0.0) -> ChatOpenAI:
