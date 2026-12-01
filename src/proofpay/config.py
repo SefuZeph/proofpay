@@ -41,6 +41,9 @@ PAYMENT_TIMEOUT_S = float(os.getenv("PAYMENT_TIMEOUT_S", "10"))
 PROVIDER_LOSE_RESPONSE_FOR = {p.strip() for p in os.getenv("PROVIDER_LOSE_RESPONSE_FOR", "").split(",") if p.strip()}
 
 
+LANGFUSE_TRACING = os.getenv("LANGFUSE_TRACING", "true").lower() != "false"
+
+
 @lru_cache(maxsize=None)
 def get_llm(temperature: float = 0.0) -> ChatOpenAI:
     """The chat model, through OpenRouter. Cached per temperature, so every node shares one client."""

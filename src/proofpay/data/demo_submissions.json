@@ -1,0 +1,59 @@
+{
+  "_comment": "What each worker submits in the demo. Photos are generated placeholders in evidence/_samples/. TSK-1043 deliberately reuses TSK-1042's photo.",
+  "TSK-1042": {
+    "scenario": "Valid retail survey -> automatic payout",
+    "photo": "shop_mama_njeri.png", "gps": [-1.29955, 36.78205],
+    "contact_name": "Njeri Wambui", "contact_phone": "+254711000201",
+    "questionnaire": {"shop_type": "General store", "stocks_brand_x": "yes", "weekly_restock": "Twice a week",
+                      "top_category": "Cooking oil and flour", "has_mpesa_till": "yes", "open_hours": "6am - 10pm"}
+  },
+  "TSK-2001": {
+    "scenario": "High-value assignment -> senior approval, resumed after a restart",
+    "photo": "shop_prestige_kiosk.png", "gps": [-1.30085, 36.78570],
+    "contact_name": "Samuel Otieno", "contact_phone": "+254711000202",
+    "questionnaire": {"shop_type": "Kiosk", "stocks_brand_x": "yes", "weekly_restock": "Daily",
+                      "top_category": "Airtime and snacks", "has_mpesa_till": "yes", "open_hours": "7am - 9pm",
+                      "corridor_summary": "30 shops surveyed along Ngong Road; 22 stock brand X; 27 have M-Pesa tills"}
+  },
+  "TSK-1043": {
+    "scenario": "Duplicate photograph -> hold for investigation",
+    "photo": "shop_mama_njeri.png", "gps": [-1.29052, 36.78398],
+    "contact_name": "Baraka Mwangi", "contact_phone": "+254711000203",
+    "questionnaire": {"shop_type": "Hardware", "stocks_brand_x": "no", "weekly_restock": "Weekly",
+                      "top_category": "Cement and nails", "has_mpesa_till": "yes", "open_hours": "8am - 6pm"}
+  },
+  "TSK-1044": {
+    "scenario": "Incomplete task -> request resubmission",
+    "photo": null, "gps": [-1.26762, 36.81083],
+    "contact_name": "", "contact_phone": "",
+    "questionnaire": {"shop_type": "Mini mart", "stocks_brand_x": "yes", "weekly_restock": ""}
+  },
+  "TSK-1045": {
+    "scenario": "Payment API timeout -> reconcile, no double payment",
+    "photo": "shop_eastleigh_textiles.png", "gps": [-1.27413, 36.84868],
+    "contact_name": "Abdi Farah", "contact_phone": "+254711000205",
+    "questionnaire": {"shop_type": "Textiles", "stocks_brand_x": "no", "weekly_restock": "Monthly",
+                      "top_category": "Fabric", "has_mpesa_till": "yes", "open_hours": "8am - 7pm"}
+  },
+  "TSK-1046": {
+    "scenario": "Contested submission -> GPS 2 km away, reviewer rejects, worker disputes",
+    "photo": "shop_kibera_produce.png", "gps": [-1.29500, 36.79900],
+    "contact_name": "Mary Achieng", "contact_phone": "+254711000206",
+    "questionnaire": {"shop_type": "Fresh produce", "stocks_brand_x": "no", "weekly_restock": "Daily",
+                      "top_category": "Vegetables", "has_mpesa_till": "no", "open_hours": "6am - 8pm"}
+  },
+  "TSK-1047": {
+    "scenario": "Daily limit: KES 4,800 already paid today -> reviewer approval",
+    "photo": "shop_kilimani_chemist.png", "gps": [-1.28892, 36.78758],
+    "contact_name": "Dr. Kamau", "contact_phone": "+254711000207",
+    "questionnaire": {"shop_type": "Chemist", "stocks_brand_x": "yes", "weekly_restock": "Weekly",
+                      "top_category": "Painkillers", "has_mpesa_till": "yes", "open_hours": "8am - 9pm"}
+  },
+  "TSK-1048": {
+    "scenario": "Payout number changed 2 hours ago -> beneficiary check",
+    "photo": "shop_adams_electronics.png", "gps": [-1.30018, 36.77795],
+    "contact_name": "Ali Hassan", "contact_phone": "+254711000208",
+    "questionnaire": {"shop_type": "Electronics", "stocks_brand_x": "no", "weekly_restock": "Weekly",
+                      "top_category": "Phone accessories", "has_mpesa_till": "yes", "open_hours": "9am - 8pm"}
+  }
+}
