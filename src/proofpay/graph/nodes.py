@@ -112,6 +112,7 @@ def load_requirements(state: ProofPayState):
                            added_by_code=requirements.get("added_by_code"),
                            unsupported_citations=requirements.get("unsupported_citations"),
                            error=requirements.get("error"), cached=requirements.get("cached"),
+                           model_calls=requirements.get("model_calls"),
                            failures=requirements.get("failures") or requirements.get("attempt_failures"))}
 
 

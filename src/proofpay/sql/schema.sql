@@ -176,6 +176,16 @@ CREATE TABLE IF NOT EXISTS provider.payout_instructions (
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Acceptance criteria extracted from a contract, stored once per exact contract text (fingerprint of the
+-- retrieved passages). Every submission under the same contract version reuses them. Not demo data, so the
+-- seed does not clear it; a changed contract has a new fingerprint and is extracted again.
+CREATE TABLE IF NOT EXISTS requirements_cache (
+    fingerprint  TEXT PRIMARY KEY,
+    task_type    TEXT NOT NULL,
+    criteria     JSONB NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- ---------------------------------------------------------------------------------------------------
 -- Disputes, notifications and the audit trail
 -- ---------------------------------------------------------------------------------------------------

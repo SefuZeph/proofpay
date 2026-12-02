@@ -10,6 +10,7 @@ reload the page, and the paused approval is still there.
 
 Run: uv run python -m proofpay.web        then open http://127.0.0.1:8000
 """
+import asyncio
 import json
 import shutil
 from contextlib import asynccontextmanager
@@ -22,7 +23,8 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from proofpay.config import EVIDENCE_DIR, LANGFUSE_TRACING, get_langfuse
+from proofpay.agents.requirements import warm_up
+from proofpay.config import EVIDENCE_DIR, LANGFUSE_TRACING, ORG_ID, get_langfuse
 from proofpay.db import db, reset_data
 from proofpay.graph.build import open_graph
 from proofpay.graph.dispute import build_dispute_graph, open_dispute
@@ -43,6 +45,11 @@ def error(message: str, status: int = 400) -> JSONResponse:
 
 @asynccontextmanager
 async def lifespan(app: Starlette):
+    try:                                       # have every contract's criteria ready before the first submission
+        for line in await asyncio.to_thread(warm_up, ORG_ID):
+            print("Requirements:", line)
+    except Exception as exc:                   # never block startup: submissions extract on demand instead
+        print("Requirements warm-up skipped:", type(exc).__name__)
     async with open_graph() as graph, open_graph(build_dispute_graph) as dispute_graph:
         app.state.graph, app.state.dispute_graph = graph, dispute_graph
         yield

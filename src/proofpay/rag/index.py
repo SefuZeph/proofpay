@@ -77,3 +77,7 @@ def build_index(location: str | None = None, dense=None, sparse=None) -> QdrantV
 if __name__ == "__main__":
     store = build_index()
     print(f"Indexed {len(load_documents())} policy sections into {RAG_COLLECTION}; alias {RAG_ALIAS} -> it.")
+    from proofpay.agents.requirements import warm_up      # extract each contract's criteria once, now
+    from proofpay.config import ORG_ID
+    for line in warm_up(ORG_ID):
+        print("Requirements:", line)
