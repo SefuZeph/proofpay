@@ -57,6 +57,12 @@ def traced(**kwargs):
     return lambda fn: fn
 
 
+# Always cap the answer length. Without a cap, OpenRouter reserves credit for the model's maximum (131k tokens)
+# on every call and refuses it when the balance is low (402). Reasoning models spend part of this budget
+# thinking before they answer, so it is generous compared with our short structured answers (as in the course).
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "4000"))
+
+
 @lru_cache(maxsize=None)
 def get_llm(temperature: float = 0.0) -> ChatOpenAI:
     """The chat model, through OpenRouter. Cached per temperature, so every node shares one client."""
@@ -65,6 +71,7 @@ def get_llm(temperature: float = 0.0) -> ChatOpenAI:
         base_url=OPENROUTER_BASE_URL,
         api_key=OPENROUTER_API_KEY,
         temperature=temperature,
+        max_tokens=LLM_MAX_TOKENS,
         timeout=60,
         max_retries=1,
     )
