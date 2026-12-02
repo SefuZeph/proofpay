@@ -7,7 +7,13 @@ Guardrails (the model recommends; code checks):
 - hard controls apply whatever the model says: every criterion code can check for this task type is always
   included. If the model missed one, it is added WITHOUT a citation, which lowers confidence and sends the
   case to a person, instead of silently skipping the check.
+
+Reliability: the criteria of a contract are the same for every submission, so a successful extraction is
+reused for the same contract passages (the cache key includes the exact retrieved text, so a changed contract
+is extracted again). Structured output is tried as JSON schema first, then as tool calling, and the real
+error is recorded if every attempt fails.
 """
+import hashlib
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -33,6 +39,15 @@ class ExtractedRequirements(BaseModel):
     criteria: list[Criterion]
 
 
+_cache: dict[str, list[dict]] = {}          # contract passages fingerprint -> extracted criteria (successes only)
+ATTEMPTS = [("json_schema", 1), ("function_calling", 2)]   # (structured output method, tries)
+
+
+def _fingerprint(task_type: str, hits: list[dict]) -> str:
+    raw = task_type + "".join(f"|{h['citation_id']}|{h['text']}" for h in sorted(hits, key=lambda h: h["citation_id"]))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
 PROMPT = """You extract the acceptance criteria for one assignment from contract excerpts.
 Use ONLY the excerpts. For every criterion, give the exact citation id shown in square brackets before the
 excerpt it comes from. List only what a submission must contain. Leave out fraud checks, payment amounts and
@@ -48,20 +63,30 @@ def extract_requirements(task: dict, org_id: str, retriever=retrieve, llm=None) 
     if found["abstained"]:
         return _with_hard_controls(task, [], {**base, "abstained": True, "sources": []})
 
+    key = _fingerprint(task["task_type"], found["hits"])
+    if key in _cache:                                         # same contract text: reuse the checked criteria
+        cached = [dict(c) for c in _cache[key]]
+        return _with_hard_controls(task, cached, {**base, "abstained": False, "cached": True,
+                                                  "sources": sorted({h["citation_id"] for h in found["hits"]}),
+                                                  "unsupported_citations": []})
+
     context = "\n\n".join(f"[{h['citation_id']}] {h['text']}" for h in found["hits"])
-    model = (llm or get_llm()).with_structured_output(ExtractedRequirements)
-    extracted = None
-    for _ in range(2):                                        # one retry, then give up safely
-        try:
-            extracted = ExtractedRequirements.model_validate(model.invoke([
-                ("system", PROMPT),
-                ("human", f"Assignment: {task['title']}\n{task['description']}\n\nExcerpts:\n{context}"),
-            ]))
+    messages = [("system", PROMPT),
+                ("human", f"Assignment: {task['title']}\n{task['description']}\n\nExcerpts:\n{context}")]
+    extracted, failures = None, []
+    for method, tries in ATTEMPTS:                            # JSON schema first, then tool calling
+        model = (llm or get_llm()).with_structured_output(ExtractedRequirements, method=method)
+        for _ in range(tries):
+            try:
+                extracted = ExtractedRequirements.model_validate(model.invoke(messages))
+                break
+            except Exception as exc:
+                failures.append(f"{method}: {type(exc).__name__}: {str(exc)[:160]}")
+        if extracted is not None:
             break
-        except Exception:
-            continue
     if extracted is None:
         return _with_hard_controls(task, [], {**base, "abstained": True, "error": "EXTRACTION_FAILED",
+                                              "failures": failures,
                                               "sources": [h["citation_id"] for h in found["hits"]]})
 
     check = validate_citations([c.citation for c in extracted.criteria], found["hits"])
@@ -72,8 +97,11 @@ def extract_requirements(task: dict, org_id: str, retriever=retrieve, llm=None) 
         seen.add(c.id)
         criteria.append({"id": c.id, "text": c.text,
                          "citation": c.citation if c.citation in check["allowed"] else None})
+    if criteria and all(c["citation"] for c in criteria) and not check["unsupported"]:
+        _cache[key] = [dict(c) for c in criteria]             # only a fully cited extraction is reused
     return _with_hard_controls(task, criteria, {**base, "abstained": False, "sources": check["allowed"],
-                                                "unsupported_citations": check["unsupported"]})
+                                                "unsupported_citations": check["unsupported"],
+                                                "attempt_failures": failures or None})
 
 
 def _with_hard_controls(task: dict, criteria: list[dict], extra: dict) -> dict:

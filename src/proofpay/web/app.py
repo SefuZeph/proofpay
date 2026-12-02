@@ -1,7 +1,10 @@
-"""ProofPay web console: a thin JSON API over the functions the CLI already uses, plus one HTML page.
+"""ProofPay web console: a thin JSON API over the functions the CLI already uses, plus four pages:
+a landing page, the field agent page (/agent), the reviewer page (/review) and the finance page (/admin).
 
 No business logic lives here. Every rule stays in policy.py and payments/service.py, every decision goes
 through the same LangGraph workflows, so the UI cannot bypass a check and the evals still cover it.
+There is no login in this sandbox: the pages are views, and the server re-checks every action anyway
+(a reviewer's role and level, a dispute's original reviewer, which agent owns a task).
 The graphs are built once at startup on the Postgres checkpointer: restart the server mid-approval,
 reload the page, and the paused approval is still there.
 
@@ -16,12 +19,14 @@ from langgraph.types import Command
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
 from proofpay.config import EVIDENCE_DIR, LANGFUSE_TRACING, get_langfuse
 from proofpay.db import db, reset_data
 from proofpay.graph.build import open_graph
 from proofpay.graph.dispute import build_dispute_graph, open_dispute
+from proofpay.policy import can_approve
 from proofpay.run import create_submission, ensure_sample_photos, load_scenarios, make_config, online_checks
 
 STATIC = Path(__file__).parent / "static"
@@ -85,8 +90,86 @@ async def waiting_payload(graph, thread_id: str) -> dict | None:
 # --------------------------------------------------------------------------------------------------
 # Read endpoints
 # --------------------------------------------------------------------------------------------------
-async def page(request: Request):
-    return FileResponse(STATIC / "index.html")
+def page(name: str):
+    async def handler(request: Request):
+        return FileResponse(STATIC / name)
+    return handler
+
+
+async def workers(request: Request):
+    """Agents who have demo tasks (for the "Sign in as" picker on the agent page)."""
+    scenario_tasks = list(load_scenarios())
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT DISTINCT w.worker_id, w.name FROM workers w JOIN tasks t USING (worker_id)
+               WHERE t.task_id = ANY(%s) ORDER BY w.name""", (scenario_tasks,)).fetchall()
+    return j(rows)
+
+
+async def agent_view(request: Request):
+    """One agent's world: their tasks, their submissions, the messages they were sent."""
+    worker_id = request.path_params["worker_id"]
+    scenarios = load_scenarios()
+    with db() as conn:
+        worker = conn.execute("SELECT worker_id, name, payout_phone FROM workers WHERE worker_id = %s",
+                              (worker_id,)).fetchone()
+        if worker is None:
+            return error("No such agent.", 404)
+        tasks = conn.execute(
+            """SELECT t.task_id, t.title, t.shop_name, t.amount, t.status, t.due_at,
+                      EXISTS (SELECT 1 FROM payouts p WHERE p.task_id = t.task_id
+                              AND p.status NOT IN ('REJECTED', 'FAILED')) AS has_live_payout
+               FROM tasks t WHERE t.worker_id = %s AND t.task_id = ANY(%s) ORDER BY t.task_id""",
+            (worker_id, list(scenarios))).fetchall()
+        subs = conn.execute(
+            """SELECT s.submission_id, s.task_id, s.status, s.submitted_at, t.shop_name, t.amount,
+                      (SELECT status FROM payouts p WHERE p.submission_id = s.submission_id
+                       ORDER BY payout_id DESC LIMIT 1) AS payout_status,
+                      (SELECT detail FROM audit_events a WHERE a.submission_id = s.submission_id
+                       AND a.step = 'policy_decision' ORDER BY event_id DESC LIMIT 1) AS decision,
+                      (SELECT status FROM disputes d WHERE d.submission_id = s.submission_id
+                       ORDER BY dispute_id DESC LIMIT 1) AS dispute_status
+               FROM submissions s JOIN tasks t USING (task_id)
+               WHERE s.worker_id = %s AND s.thread_id NOT LIKE 'hist-%%' ORDER BY s.submitted_at DESC""",
+            (worker_id,)).fetchall()
+        messages = conn.execute(
+            """SELECT submission_id, kind, message, created_at FROM notifications
+               WHERE recipient_type = 'WORKER' AND recipient_id = %s ORDER BY notification_id DESC""",
+            (worker_id,)).fetchall()
+    for t in tasks:
+        t["scenario"] = scenarios[t["task_id"]]["scenario"]
+        t["can_submit"] = not t["has_live_payout"] and t["status"] in ("ASSIGNED", "NEEDS_CORRECTION")
+    return j({"worker": worker, "tasks": tasks, "submissions": subs, "messages": messages})
+
+
+def why_not(reviewer: dict | None, item: dict) -> str | None:
+    """Why this reviewer cannot decide this item, in plain words (None if they can). The server
+    applies the same rules again when the decision arrives; this only explains them up front."""
+    if reviewer is None:
+        return "Choose who you are first."
+    if not reviewer["active"]:
+        return "Your reviewer account is inactive."
+    if item["kind"] == "dispute":
+        if reviewer["reviewer_id"] == item["original_reviewer"]:
+            return "You rejected this payout, so a different reviewer must decide the dispute."
+        if not can_approve(reviewer["role"], item["original_level"]):
+            return "This dispute needs a senior reviewer."
+        return None
+    if not can_approve(reviewer["role"], item["approval_level"]):
+        return "This payout needs a senior reviewer."
+    return None
+
+
+async def provider_ledger(request: Request):
+    """What the (mock) payment provider received: one row per payout instruction, with its send count."""
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT i.provider_ref, i.amount, i.beneficiary_phone, i.status, i.received_count, i.created_at,
+                      p.submission_id, p.purpose, w.name AS worker
+               FROM provider.payout_instructions i LEFT JOIN payouts p USING (idempotency_key)
+               LEFT JOIN workers w ON w.worker_id = p.worker_id
+               ORDER BY i.created_at DESC""").fetchall()
+    return j(rows)
 
 
 async def overview(request: Request):
@@ -164,6 +247,15 @@ async def pending(request: Request):
         payload = await waiting_payload(dispute_graph, d["thread_id"])
         if payload:
             items.append({"kind": "dispute", **payload})
+
+    reviewer_id = request.query_params.get("reviewer_id")       # the reviewer page asks "what can I decide?"
+    if reviewer_id:
+        with db() as conn:
+            reviewer = conn.execute("SELECT reviewer_id, role, active FROM reviewers WHERE reviewer_id = %s",
+                                    (reviewer_id,)).fetchone()
+        for it in items:
+            it["why_not"] = why_not(reviewer, it)
+            it["can_decide"] = it["why_not"] is None
     return j(items)
 
 
@@ -198,11 +290,26 @@ async def evidence(request: Request):
 # --------------------------------------------------------------------------------------------------
 # Action endpoints
 # --------------------------------------------------------------------------------------------------
+def owns(worker_id: str | None, task_id: str | None = None, submission_id: str | None = None) -> bool:
+    """When the agent page says who is acting, the task or submission must be theirs."""
+    if not worker_id:
+        return True                                  # the finance page and the CLI act as the operator
+    with db() as conn:
+        if task_id:
+            row = conn.execute("SELECT 1 FROM tasks WHERE task_id = %s AND worker_id = %s", (task_id, worker_id))
+        else:
+            row = conn.execute("SELECT 1 FROM submissions WHERE submission_id = %s AND worker_id = %s",
+                               (submission_id, worker_id))
+        return row.fetchone() is not None
+
+
 async def submit(request: Request):
     body = await request.json()
     task_id = str(body.get("task_id", ""))
     if task_id not in load_scenarios():
         return error(f"There is no demo submission for {task_id}.")
+    if not owns(body.get("worker_id"), task_id=task_id):
+        return error("This task is assigned to a different agent.", 403)
     try:
         submission_id, thread_id = create_submission(task_id)
     except SystemExit as exc:
@@ -235,6 +342,8 @@ async def dispute(request: Request):
     sid, reason = str(body.get("submission_id", "")), str(body.get("reason", "")).strip()
     if not reason:
         return error("Say why the decision should be reviewed again.")
+    if not owns(body.get("worker_id"), submission_id=sid):
+        return error("Only the agent who made this submission can contest it.", 403)
     opened = open_dispute(sid, reason)
     if not opened["ok"]:
         return error(opened["message"], 409)
@@ -267,7 +376,14 @@ async def reset(request: Request):
 
 app = Starlette(
     routes=[
-        Route("/", page),
+        Route("/", page("index.html")),
+        Route("/agent", page("agent.html")),
+        Route("/review", page("review.html")),
+        Route("/admin", page("admin.html")),
+        Mount("/static", StaticFiles(directory=STATIC), name="static"),
+        Route("/api/workers", workers),
+        Route("/api/agent/{worker_id}", agent_view),
+        Route("/api/provider", provider_ledger),
         Route("/api/overview", overview),
         Route("/api/submissions", submissions),
         Route("/api/submissions/{submission_id}", submission_detail),

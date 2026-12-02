@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProofPay: finance</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/shared.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><a class="home" href="/">ProofPay</a>
+      <nav><a href="/agent">Field agent</a><a href="/review">Reviewer</a><a href="/admin" aria-current="page">Finance</a></nav></div>
+    <button class="btn quiet" id="reset">Reset demo data</button>
+  </header>
+
+  <section class="budget" aria-label="Budget">
+    <div class="budget-head"><h2 id="budget-name">Budget</h2><span class="budget-total" id="budget-total"></span></div>
+    <div class="bar" role="img" id="bar" aria-label="Budget usage">
+      <div class="spent" id="bar-spent" style="width:0"></div>
+      <div class="reserved" id="bar-reserved" style="width:0"></div>
+    </div>
+    <div class="legend">
+      <div><span class="key" style="background:var(--ink)"></span>Paid out<b id="b-spent">–</b></div>
+      <div><span class="key" style="background:var(--reserved)"></span>Approved, not yet paid<b id="b-reserved">–</b></div>
+      <div><span class="key" style="background:#DCE3DB;border:1px solid var(--line)"></span>Available<b id="b-available">–</b></div>
+    </div>
+  </section>
+
+  <section class="figures" aria-label="Summary">
+    <div><b id="f-disbursed">–</b><span>disbursed</span></div>
+    <div><b id="f-paid">–</b><span>tasks paid</span></div>
+    <div><b id="f-waiting">–</b><span>waiting for a person</span></div>
+    <div><b id="f-auto">–</b><span>paid without manual review</span></div>
+  </section>
+
+  <div class="cols wide-left">
+    <div class="stack">
+      <section>
+        <h2 class="section">Submissions</h2>
+        <p class="hint">Select one to see each check, its source, and the full record of what happened.</p>
+        <div class="panel">
+          <table>
+            <thead><tr><th>Task</th><th>Agent</th><th class="amount">KES</th><th>Status</th></tr></thead>
+            <tbody id="subs"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+      <div id="detail"></div>
+    </div>
+    <section>
+      <h2 class="section">What the payment provider received</h2>
+      <p class="hint">One line per payout instruction. A retried payout reuses its key, so the count should always be 1.</p>
+      <div class="panel">
+        <table>
+          <thead><tr><th>Payout</th><th class="amount">KES</th><th class="amount">Received</th></tr></thead>
+          <tbody id="ledger"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/shared.js"></script>
+<script>
+let selected = null;
+
+async function loadOverview() {
+  const o = await api("/api/overview");
+  const b = o.budget, total = Number(b.total), spent = Number(b.spent), reserved = Number(b.reserved);
+  $("#budget-name").textContent = `${o.organization}: ${b.name}`;
+  $("#budget-total").textContent = kes(total) + " total";
+  $("#bar-spent").style.width = (100 * spent / total) + "%";
+  $("#bar-reserved").style.width = (100 * reserved / total) + "%";
+  $("#bar").setAttribute("aria-label", `${kes(spent)} paid, ${kes(reserved)} approved and not yet paid, of ${kes(total)}`);
+  $("#b-spent").textContent = kes(spent); $("#b-reserved").textContent = kes(reserved);
+  $("#b-available").textContent = kes(total - spent - reserved);
+  $("#f-disbursed").textContent = kes(o.disbursed);
+  $("#f-paid").textContent = o.paid;
+  $("#f-waiting").textContent = o.waiting;
+  $("#f-auto").textContent = o.paid ? Math.round(100 * o.paid_auto / o.paid) + "%" : "–";
+}
+
+async function loadSubmissions() {
+  const rows = await api("/api/submissions");
+  $("#subs").innerHTML = rows.length ? rows.map((s) => {
+    const [label, cls] = statusOf(s);
+    return `<tr class="row ${s.submission_id === selected ? "selected" : ""}" tabindex="0" data-id="${esc(s.submission_id)}">
+      <td>${esc(s.shop_name)}<div class="sub-id">${esc(s.submission_id)}</div></td>
+      <td>${esc(s.worker)}</td><td class="amount">${Number(s.amount).toLocaleString("en-KE")}</td>
+      <td><span class="status ${cls}">${label}</span></td></tr>`;
+  }).join("") : `<tr><td colspan="4" class="empty">No submissions yet. Agents submit from the Field agent page.</td></tr>`;
+  $$("tr.row").forEach((tr) => {
+    const open = () => { selected = tr.dataset.id; loadSubmissions(); loadDetail(); };
+    tr.onclick = open; tr.onkeydown = (e) => { if (e.key === "Enter") open(); };
+  });
+}
+
+async function loadLedger() {
+  const rows = await api("/api/provider");
+  $("#ledger").innerHTML = rows.length ? rows.map((r) => `<tr>
+      <td>${esc(r.provider_ref)}<div class="sub-id">${esc(r.worker || "")}${r.submission_id ? ", " + esc(r.submission_id) : ""}${r.purpose === "DISPUTE" ? ", after dispute" : ""}</div></td>
+      <td class="amount">${Number(r.amount).toLocaleString("en-KE")}</td>
+      <td class="amount"><span class="${r.received_count === 1 ? "ok" : "no"}">${r.received_count}</span></td></tr>`).join("")
+    : `<tr><td colspan="3" class="empty">Nothing sent yet.</td></tr>`;
+}
+
+async function loadDetail() {
+  if (!selected) { $("#detail").innerHTML = ""; return; }
+  $("#detail").innerHTML = detailHtml(await api(`/api/submissions/${encodeURIComponent(selected)}`), "staff");
+}
+
+const refresh = () => Promise.all([loadOverview(), loadSubmissions(), loadLedger()]);
+
+$("#reset").onclick = async () => {
+  if (!confirm("Reset all demo data? Submissions, payouts and disputes will be cleared.")) return;
+  await api("/api/reset", {}); selected = null; loadDetail(); await refresh(); toast("Demo data reset.");
+};
+
+(async () => {
+  await refresh();
+  setInterval(() => refresh().then(() => selected && loadDetail()).catch(() => {}), 4000);
+})();
+</script>
+</body>
+</html>

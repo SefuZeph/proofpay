@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProofPay: field agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/shared.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><a class="home" href="/">ProofPay</a>
+      <nav><a href="/agent" aria-current="page">Field agent</a><a href="/review">Reviewer</a><a href="/admin">Finance</a></nav></div>
+    <div class="who-am-i"><label for="who">You are</label><select id="who"></select></div>
+  </header>
+
+  <h1 class="page-title" id="hello">Your assignments</h1>
+  <p class="page-lead" id="lead">Submit a shop survey and ProofPay checks it against your contract. Small payments arrive straight away; larger ones are approved by a reviewer first.</p>
+
+  <div class="cols">
+    <div class="stack">
+      <section>
+        <h2 class="section">Your shops</h2>
+        <div class="panel" id="tasks"><p class="empty">Loading…</p></div>
+      </section>
+      <section>
+        <h2 class="section">Your submissions</h2>
+        <p class="hint">Select one to see what was checked.</p>
+        <div class="panel">
+          <table>
+            <thead><tr><th>Shop</th><th class="amount">KES</th><th>Status</th></tr></thead>
+            <tbody id="subs"></tbody>
+          </table>
+        </div>
+      </section>
+      <div id="detail"></div>
+    </div>
+    <section>
+      <h2 class="section">Messages</h2>
+      <div class="panel" id="messages"><p class="empty">Loading…</p></div>
+    </section>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/shared.js"></script>
+<script>
+let me = null, selected = null;
+
+const TASK_STATUS = {
+  ASSIGNED: "Not submitted yet", SUBMITTED: "Being checked", NEEDS_CORRECTION: "Correction requested",
+  UNDER_REVIEW: "Being reviewed", ON_HOLD: "Being reviewed", APPROVED: "Approved, payment on its way",
+  PAID: "Paid", REJECTED: "Not approved", DISPUTED: "You contested this",
+};
+
+async function load() {
+  const d = await api(`/api/agent/${encodeURIComponent(me)}`);
+  $("#hello").textContent = `Hello, ${d.worker.name.split(" ")[0]}`;
+  $("#lead").textContent = `Payments go to your mobile money number ${d.worker.payout_phone}. Submit a shop survey and ProofPay checks it against your contract.`;
+
+  $("#tasks").innerHTML = d.tasks.length ? d.tasks.map((t) => `<div class="task"><div>${esc(t.shop_name)}
+      <small>${kes(t.amount)}. ${esc(TASK_STATUS[t.status] || t.status)}</small></div>
+      ${t.can_submit ? `<button class="btn primary" data-task="${esc(t.task_id)}">${t.status === "NEEDS_CORRECTION" ? "Resubmit" : "Submit survey"}</button>` : ""}</div>`).join("")
+    : `<p class="empty">No shops are assigned to you.</p>`;
+  $$("#tasks button").forEach((b) => b.onclick = () => act(b, null, "/api/submit", {task_id: b.dataset.task, worker_id: me},
+    (r) => { selected = r.submission_id; load(); }));
+
+  $("#subs").innerHTML = d.submissions.length ? d.submissions.map((s) => {
+    const [label, cls] = statusForAgent(s);
+    return `<tr class="row ${s.submission_id === selected ? "selected" : ""}" tabindex="0" data-id="${esc(s.submission_id)}">
+      <td>${esc(s.shop_name)}<div class="sub-id">${when(s.submitted_at)}</div></td>
+      <td class="amount">${Number(s.amount).toLocaleString("en-KE")}</td><td><span class="status ${cls}">${label}</span></td></tr>`;
+  }).join("") : `<tr><td colspan="3" class="empty">Nothing submitted yet.</td></tr>`;
+  $$("tr.row").forEach((tr) => {
+    const open = () => { selected = tr.dataset.id; load(); };
+    tr.onclick = open; tr.onkeydown = (e) => { if (e.key === "Enter") open(); };
+  });
+
+  $("#messages").innerHTML = d.messages.length ? d.messages.map((m) => `<div class="message"><time>${when(m.created_at)}</time>${esc(m.message)}</div>`).join("")
+    : `<p class="empty">No messages yet. ProofPay will tell you here when you're paid or if anything is missing.</p>`;
+
+  await loadDetail(d);
+}
+
+async function loadDetail(agentData) {
+  if (!selected || !agentData.submissions.some((s) => s.submission_id === selected)) { $("#detail").innerHTML = ""; return; }
+  const d = await api(`/api/submissions/${encodeURIComponent(selected)}`);
+  const last = d.payouts[d.payouts.length - 1];
+  const canContest = last && last.status === "REJECTED" && !d.disputes.some((x) => x.status === "OPEN")
+                     && !d.payouts.some((p) => p.status === "CONFIRMED");
+  const typed = $("#dreason") ? $("#dreason").value : null;       // keep what the agent is typing
+  $("#detail").innerHTML = detailHtml(d, "agent") + (canContest ? `<section class="panel detail" style="margin-top:14px">
+      <h3>Contest this decision</h3><p class="meta">Explain why it should be looked at again. A different reviewer will decide.</p>
+      <div class="field"><label for="dreason">Your reason</label><textarea id="dreason">The shop moved to a new stall near Toi Market last month. The owner's number is on my form, please call to confirm.</textarea></div>
+      <div class="actions"><button class="btn primary" id="dsend">Send</button></div><div class="result" id="dresult"></div></section>` : "");
+  if (canContest) {
+    if (typed !== null) $("#dreason").value = typed;
+    $("#dsend").onclick = () => act($("#dsend"), $("#dresult"), "/api/dispute",
+      {submission_id: selected, reason: $("#dreason").value, worker_id: me}, () => load());
+  }
+}
+
+(async () => {
+  const workers = await api("/api/workers");
+  $("#who").innerHTML = workers.map((w) => `<option value="${esc(w.worker_id)}">${esc(w.name)}</option>`).join("");
+  me = workers.some((w) => w.worker_id === identityFromUrl()) ? identityFromUrl() : workers[0].worker_id;
+  $("#who").value = me;
+  $("#who").onchange = () => { me = $("#who").value; selected = null; setIdentityInUrl(me); load(); };
+  setIdentityInUrl(me);
+  await load();
+  setInterval(() => { if (!busy && document.activeElement !== $("#dreason")) load().catch(() => {}); }, 4000);
+})();
+</script>
+</body>
+</html>

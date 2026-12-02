@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProofPay: reviewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/shared.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><a class="home" href="/">ProofPay</a>
+      <nav><a href="/agent">Field agent</a><a href="/review" aria-current="page">Reviewer</a><a href="/admin">Finance</a></nav></div>
+    <div class="who-am-i"><label for="who">You are</label><select id="who"></select></div>
+  </header>
+
+  <h1 class="page-title" id="title">Payouts waiting for you</h1>
+  <p class="page-lead" id="lead">ProofPay has already checked each case and applied the payment rules. These need a person.</p>
+
+  <div class="cols">
+    <section>
+      <h2 class="section">Yours to decide</h2>
+      <div id="mine"><p class="empty">Loading…</p></div>
+      <h2 class="section" style="margin-top:26px">Waiting for someone else</h2>
+      <p class="hint">You can't decide these. The server would refuse, and you can try it to see.</p>
+      <div id="others"></div>
+    </section>
+    <section>
+      <h2 class="section">Evidence</h2>
+      <div id="evidence"><p class="empty panel">Select a case to see each criterion, its source, the risk signals and every step so far.</p></div>
+    </section>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/shared.js"></script>
+<script>
+let me = null, reviewers = [], selected = null, signature = "";
+
+function card(it) {
+  const mine = it.can_decide;
+  const cls = it.kind === "dispute" ? "dispute" : it.route === "HOLD" ? "hold" : "";
+  const head = it.kind === "dispute"
+    ? `<h3>Dispute: ${esc(it.task)}</h3><div class="meta">${esc(it.worker)}, ${kes(it.amount)}. Rejected by ${esc(it.original_reviewer)}.</div>`
+    : `<h3>${kes(it.amount)} for ${esc(it.task)}</h3><div class="meta">${esc(it.worker)}, to ${esc(it.beneficiary_phone)}. Needs ${it.approval_level === "SENIOR" ? "a senior reviewer" : "a reviewer"}${it.route === "HOLD" ? ", held for investigation" : ""}.</div>`;
+  const body = it.kind === "dispute" ? `<div class="brief"><p>${esc(it.brief.summary)}</p>
+      <ul class="reasons">${it.brief.findings.map((f) => `<li>${esc(f.finding)} <span class="cite ${f.source ? "" : "none"}">${esc(f.source || "no source")}</span></li>`).join("")}</ul>
+      ${it.brief.what_to_verify.length ? `<p><b>Check before deciding:</b> ${it.brief.what_to_verify.map(esc).join("; ")}</p>` : ""}
+      <p>Suggestion: ${esc(it.brief.recommendation.toLowerCase().replaceAll("_", " "))}${it.brief.screening && it.brief.screening.suspicious ? ". The agent's statement contains instructions to the system." : ""}</p></div>`
+    : `<ul class="reasons">${it.reasons.map((r) => `<li>${esc(reason(r))}</li>`).join("")}</ul>`;
+  const buttons = it.kind === "dispute"
+    ? [["overturn", "Overturn and pay", "primary"], ["uphold", "Uphold rejection", ""]]
+    : [["approve", "Approve and pay", "primary"], ["reject", "Reject", ""], ["request_changes", "Ask for changes", "quiet"]];
+  return `<section class="panel decision ${cls} ${mine ? "" : "not-mine"} ${it.submission_id === selected ? "chosen" : ""}" data-id="${esc(it.submission_id)}" data-kind="${it.kind}">
+    ${head}${body}
+    ${mine ? `<div class="field"><label>Note for the record</label><input type="text" class="note" placeholder="Why you decided"></div>
+      <div class="actions">${buttons.map(([a, l, c]) => `<button class="btn ${c}" data-act="${a}">${l}</button>`).join("")}
+        <button class="btn quiet" data-evidence>See evidence</button></div>`
+    : `<p class="why">${esc(it.why_not)}</p><div class="actions"><button class="btn quiet" data-evidence>See evidence</button>
+        <button class="btn quiet" data-act="${buttons[0][0]}">Try anyway</button></div>`}
+    <div class="result"></div></section>`;
+}
+
+async function loadQueue(force = false) {
+  const items = await api(`/api/pending?reviewer_id=${encodeURIComponent(me)}`);
+  const sig = JSON.stringify(items.map((i) => [i.kind, i.submission_id, i.can_decide, i.submission_id === selected]));
+  if (!force && sig === signature) return;                    // keep typed notes when nothing changed
+  signature = sig;
+  const mine = items.filter((i) => i.can_decide), others = items.filter((i) => !i.can_decide);
+  $("#title").textContent = mine.length ? `${mine.length} payout${mine.length === 1 ? "" : "s"} waiting for you` : "Nothing waiting for you";
+  $("#mine").innerHTML = mine.length ? mine.map(card).join("") : `<p class="empty panel">You're all caught up.</p>`;
+  $("#others").innerHTML = others.length ? others.map(card).join("") : `<p class="empty panel">Nothing.</p>`;
+  $$(".decision").forEach((c) => {
+    const it = items.find((i) => i.submission_id === c.dataset.id && i.kind === c.dataset.kind);
+    c.querySelector("[data-evidence]").onclick = () => { selected = it.submission_id; loadQueue(true); loadEvidence(); };
+    c.querySelectorAll("[data-act]").forEach((b) => b.onclick = () => act(b, c.querySelector(".result"),
+      it.kind === "dispute" ? "/api/resolve" : "/api/approve",
+      {submission_id: it.submission_id, reviewer_id: me, action: b.dataset.act, note: (c.querySelector(".note") || {}).value || ""},
+      (r) => { if (!r.refused) { if (selected === it.submission_id) loadEvidence(); loadQueue(true); } }));
+  });
+}
+
+async function loadEvidence() {
+  if (!selected) return;
+  $("#evidence").innerHTML = detailHtml(await api(`/api/submissions/${encodeURIComponent(selected)}`), "staff");
+}
+
+(async () => {
+  reviewers = await api("/api/reviewers");
+  $("#who").innerHTML = reviewers.map((r) => `<option value="${esc(r.reviewer_id)}">${esc(r.name)} (${r.role === "SENIOR" ? "senior" : "reviewer"}${r.active ? "" : ", inactive"})</option>`).join("");
+  me = reviewers.some((r) => r.reviewer_id === identityFromUrl()) ? identityFromUrl() : reviewers.find((r) => r.active).reviewer_id;
+  $("#who").value = me;
+  $("#who").onchange = () => { me = $("#who").value; setIdentityInUrl(me); loadQueue(true); };
+  setIdentityInUrl(me);
+  await loadQueue(true);
+  setInterval(() => { if (!busy) loadQueue().catch(() => {}); }, 4000);
+})();
+</script>
+</body>
+</html>

@@ -111,7 +111,8 @@ def load_requirements(state: ProofPayState):
                            abstained=requirements.get("abstained"), best_score=requirements.get("best_score"),
                            added_by_code=requirements.get("added_by_code"),
                            unsupported_citations=requirements.get("unsupported_citations"),
-                           error=requirements.get("error"))}
+                           error=requirements.get("error"), cached=requirements.get("cached"),
+                           failures=requirements.get("failures") or requirements.get("attempt_failures"))}
 
 
 def check_risk(state: ProofPayState):
